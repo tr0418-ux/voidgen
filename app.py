@@ -253,27 +253,72 @@ def generate_openai_image(api_key, prompt, size, number_of_images, model="dall-e
 
 
 def generate_stability_image(api_key, prompt, aspect_ratio, number_of_images, model="core", output_format="png"):
-    url = f"https://api.stability.ai/v2beta/stable-image/generate/{model}"
-    headers = {"authorization": f"Bearer {api_key}", "accept": "image/*"}
     result_images = []
-    for i in range(number_of_images):
-        files = {
-            "prompt": (None, prompt.encode('utf-8')),
-            "output_format": (None, output_format),
-            "aspect_ratio": (None, aspect_ratio),
+
+    # ✅ SDXL 1.0은 별도 v1 엔드포인트 사용
+    if model == "sdxl-1.0":
+        url = "https://api.stability.ai/v1/generation/stable-diffusion-xl-1024-v1-0/text-to-image"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json"
         }
-        if model == "sd3":
-            files["model"] = (None, "sd3-large")
-        response = requests.post(url, headers=headers, files=files, timeout=45)
-        if response.status_code == 200:
-            image = Image.open(io.BytesIO(response.content))
-            result_images.append(image)
-        else:
-            try:
-                error_detail = response.json()
-            except Exception:
-                error_detail = response.text
-            raise Exception(f"Stability AI API 에러 (HTTP {response.status_code}): {error_detail}")
+        # aspect_ratio → 해상도 매핑
+        ar_to_size = {
+            "1:1":  (1024, 1024),
+            "16:9": (1344, 768),
+            "9:16": (768, 1344),
+            "4:3":  (1152, 896),
+            "3:4":  (896, 1152),
+            "3:2":  (1216, 832),
+            "2:3":  (832, 1216),
+        }
+        w, h = ar_to_size.get(aspect_ratio, (1024, 1024))
+        for i in range(number_of_images):
+            body = {
+                "text_prompts": [{"text": prompt, "weight": 1}],
+                "cfg_scale": 7,
+                "width": w,
+                "height": h,
+                "samples": 1,
+                "steps": 30,
+            }
+            response = requests.post(url, headers=headers, json=body, timeout=60)
+            if response.status_code == 200:
+                data = response.json()
+                for artifact in data.get("artifacts", []):
+                    img_bytes = base64.b64decode(artifact["base64"])
+                    image = Image.open(io.BytesIO(img_bytes))
+                    result_images.append(image)
+            else:
+                try:
+                    error_detail = response.json()
+                except Exception:
+                    error_detail = response.text
+                raise Exception(f"Stability AI SDXL API 에러 (HTTP {response.status_code}): {error_detail}")
+    else:
+        # 기존 v2beta 엔드포인트 (core / ultra / sd3)
+        url = f"https://api.stability.ai/v2beta/stable-image/generate/{model}"
+        headers = {"authorization": f"Bearer {api_key}", "accept": "image/*"}
+        for i in range(number_of_images):
+            files = {
+                "prompt": (None, prompt.encode('utf-8')),
+                "output_format": (None, output_format),
+                "aspect_ratio": (None, aspect_ratio),
+            }
+            if model == "sd3":
+                files["model"] = (None, "sd3-large")
+            response = requests.post(url, headers=headers, files=files, timeout=45)
+            if response.status_code == 200:
+                image = Image.open(io.BytesIO(response.content))
+                result_images.append(image)
+            else:
+                try:
+                    error_detail = response.json()
+                except Exception:
+                    error_detail = response.text
+                raise Exception(f"Stability AI API 에러 (HTTP {response.status_code}): {error_detail}")
+
     return result_images
 
 
@@ -427,8 +472,19 @@ with st.sidebar.expander("🎛 MODEL SETTINGS", expanded=False):
         fal_image_size = None
 
     elif api_provider == "Stability AI":
-        model_choice = st.selectbox("모델 버전", ["core", "ultra", "sd3"], index=0, key="stability_model")
-        aspect_ratio = st.selectbox("종횡비", ["1:1", "16:9", "21:9", "2:3", "3:2", "4:5", "5:4", "9:16", "9:21"], index=0, key="stability_ar")
+        model_choice = st.selectbox(
+            "모델 버전",
+            ["core", "ultra", "sd3", "sdxl-1.0"],
+            index=0,
+            key="stability_model",
+            help="sdxl-1.0: 가장 저렴 (~$0.009/장) | core: 빠르고 안정적 ($0.03/장) | ultra: 최고품질 ($0.08/장)"
+        )
+        # SDXL은 일부 종횡비만 지원
+        if model_choice == "sdxl-1.0":
+            aspect_ratio = st.selectbox("종횡비", ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"], index=0, key="stability_ar")
+            st.info("💰 SDXL 1.0: 장당 약 $0.009 (6,500장 ≈ $58)")
+        else:
+            aspect_ratio = st.selectbox("종횡비", ["1:1", "16:9", "21:9", "2:3", "3:2", "4:5", "5:4", "9:16", "9:21"], index=0, key="stability_ar")
         img_size = aspect_ratio
         quality = None
         fal_image_size = None
