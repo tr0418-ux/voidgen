@@ -1,0 +1,8 @@
+streamlit
+pandas
+pillow
+requests
+openpyxl
+google-genai
+openai
+fal-client
